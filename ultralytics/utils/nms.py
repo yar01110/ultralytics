@@ -25,12 +25,13 @@ def non_max_suppression(
     rotated: bool = False,
     end2end: bool = False,
     return_idxs: bool = False,
+    min_wh: float = 2.0,
 ):
     """Perform non-maximum suppression (NMS) on prediction results.
 
-    Applies NMS to filter overlapping bounding boxes based on confidence and IoU thresholds. Supports multiple detection
-    formats including standard boxes, rotated boxes, and masks. End-to-end outputs are only filtered by confidence,
-    class, and max_det.
+    Applies NMS to filter overlapping bounding boxes based on confidence and IoU thresholds. Candidate boxes narrower or
+    shorter than `min_wh` pixels are discarded as degenerate before NMS. Supports multiple detection formats including
+    standard boxes, rotated boxes, and masks. End-to-end outputs are only filtered by confidence, class, and max_det.
 
     Args:
         prediction (torch.Tensor | list | tuple): Predictions with shape (batch_size, 4 + num_classes + num_extra,
@@ -51,6 +52,8 @@ def non_max_suppression(
         rotated (bool): Whether to handle Oriented Bounding Boxes (OBB).
         end2end (bool): Whether the model is end-to-end and doesn't require NMS.
         return_idxs (bool): Whether to return the indices of kept detections.
+        min_wh (float): Minimum box width and height in pixels; candidates smaller than this in either dimension are
+            discarded before NMS. Set to 0 to keep all box sizes. Not applied to end-to-end outputs.
 
     Returns:
         (list[torch.Tensor] | tuple[list[torch.Tensor], list[torch.Tensor]]): List of detections per image with shape
@@ -86,7 +89,6 @@ def non_max_suppression(
     xinds = torch.arange(prediction.shape[-1], device=prediction.device).expand(bs, -1)[..., None]  # to track idxs
 
     # Settings
-    # min_wh = 2  # (pixels) minimum box width and height
     time_limit = 2.0 + max_time_img * bs  # seconds to quit after
     multi_label &= nc > 1  # multiple labels per box (adds 0.5ms/img)
 
@@ -97,8 +99,9 @@ def non_max_suppression(
     keepi = [torch.empty(0, dtype=torch.long, device=prediction.device)] * bs  # to store the kept idxs
     for xi, (x, xk) in enumerate(zip(prediction, xinds)):  # image index, (preds, preds indices)
         # Apply constraints
-        # x[((x[:, 2:4] < min_wh) | (x[:, 2:4] > max_wh)).any(1), 4] = 0  # width-height
         filt = xc[xi]  # confidence
+        if min_wh > 0:  # width-height: drop degenerate boxes (x is still xywh here, also for rotated boxes)
+            filt = filt & (x[:, 2:4] >= min_wh).all(1)
         x = x[filt]
         if not rotated:
             x[:, :4] = xywh2xyxy(x[:, :4])
