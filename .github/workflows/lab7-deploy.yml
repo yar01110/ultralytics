@@ -1,0 +1,144 @@
+# Lab #7 - deploy the fork on a clean GitHub-hosted Ubuntu runner and verify a real behavior.
+# Installs ultralytics FROM THIS CHECKOUT (editable install, CPU-only PyTorch), proves the executed code is the checkout,
+# runs the detection post-processing case (lab7/nms_case.py) and the behavioral checks (tests/test_lab7_nms.py).
+# No GPU, model weights, datasets, secrets or network services are used.
+name: Lab7 - Deploy and verify NMS
+
+on:
+  push:
+    branches:
+      - semester-investigation
+      - 'lab7-*'
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-and-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the exact pushed commit
+        uses: actions/checkout@v4
+
+      - name: Record revision and runner
+        run: |
+          echo "GITHUB_SHA=$GITHUB_SHA"
+          git log -1 --format='HEAD %H%n%an %ad%n%s'
+          sha256sum ultralytics/utils/nms.py
+          cat /etc/os-release | grep PRETTY_NAME
+          echo "CPU cores: $(nproc)"; lscpu | grep -E '^Model name'; free -h | head -2
+
+      - name: Start CPU sampler (vmstat every second, for the rest of the job)
+        run: |
+          mkdir -p lab7-output
+          command -v /usr/bin/time >/dev/null || sudo apt-get install -y -qq time
+          nohup vmstat -n 1 > lab7-output/vmstat.log 2>&1 &
+          echo "VMSTAT_PID=$!" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Deploy - install ultralytics from the checkout (editable, CPU-only torch)
+        run: |
+          start=$(date +%s)
+          python -m pip install --upgrade pip
+          /usr/bin/time -v -o lab7-output/time-install.txt \
+            python -m pip install -e . pytest --extra-index-url https://download.pytorch.org/whl/cpu
+          echo "INSTALL_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: Verify the installed package is this checkout
+        run: |
+          python -m pip show ultralytics | grep -E '^(Name|Version|Location|Editable project location):'
+          python - <<'EOF'
+          import os, pathlib, ultralytics, torch, numpy
+          f = pathlib.Path(ultralytics.__file__).resolve()
+          root = pathlib.Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+          print("ultralytics", ultralytics.__version__, "imported from", f)
+          print("torch", torch.__version__, "| numpy", numpy.__version__)
+          assert root in f.parents, f"not the checkout: {f}"
+          EOF
+
+      # /usr/bin/time -v records wall time, CPU time (user + system), CPU % and peak memory of each command.
+      - name: Execute the functional case (NMS on fixed fixture)
+        run: >-
+          /usr/bin/time -v -o lab7-output/time-case.txt
+          python lab7/nms_case.py --out lab7-output
+          --source-root "$GITHUB_WORKSPACE" --compare lab7/expected_baseline.json
+
+      - name: Behavioral checks (version-specific + invariants)
+        run: >-
+          /usr/bin/time -v -o lab7-output/time-checks.txt
+          python -m pytest -v -p no:cacheprovider tests/test_lab7_nms.py
+
+      - name: Unchanged upstream regression checks (NMS and tracker association)
+        run: >-
+          /usr/bin/time -v -o lab7-output/time-upstream.txt
+          python -m pytest -v -p no:cacheprovider tests/test_python.py -k "nms or track_second or track_split"
+
+      - name: Write summary
+        if: always()
+        run: |
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          r = json.load(open("lab7-output/detections.json"))
+          p = r["provenance"]
+          print("## Lab 7 - NMS functional case\n")
+          print(f"- Executed commit: `{p['git_commit']}`, pushed commit (GITHUB_SHA): `{p['github_sha_env']}` "
+                f"- match asserted: **{p.get('commit_matches_github_sha')}**")
+          print(f"- Executed module: `{p['ultralytics_module']}` (from checkout: **{p.get('executed_from_checkout')}**)")
+          print(f"- `nms.py` SHA-256: `{p['nms_py_sha256']}` (equals checkout file: **{p.get('nms_py_matches_checkout')}**)")
+          print(f"- ultralytics {p['ultralytics_version']}, Python {p['python']}, torch {p['torch']}")
+          print(f"- Install time: {os.environ.get('INSTALL_SECONDS', '?')} s, NMS time: {r['nms_seconds'] * 1000:.2f} ms\n")
+          c = r["case"]
+          print(f"Input: {len(c['candidates'])} candidates, conf_thres={c['conf_thres']}, iou_thres={c['iou_thres']}\n")
+          print(f"**Output: {r['num_detections']} detections**\n\n| # | Class | Conf | x1 | y1 | x2 | y2 |\n|---|---|---|---|---|---|---|")
+          for i, d in enumerate(r["detections"], 1):
+              b = d["box"]
+              print(f"| {i} | {d['name']} | {d['confidence']} | {b['x1']} | {b['y1']} | {b['x2']} | {b['y2']} |")
+          print("\nKept candidates: " + ", ".join(r["kept_candidates"]))
+          cmp = r.get("compared_with_baseline")
+          if cmp:
+              print(f"\nCompared with recorded baseline: **{'SAME' if cmp['same'] else 'DIFFERENT'}** "
+                    f"(removed: {cmp['removed'] or '-'}, added: {cmp['added'] or '-'})")
+          EOF
+
+      - name: Resource usage summary (CPU and memory on the runner)
+        if: always()
+        run: |
+          kill "$VMSTAT_PID" 2>/dev/null || true
+          python - <<'EOF' | tee lab7-output/resource-usage.md >> "$GITHUB_STEP_SUMMARY"
+          import os, re
+          print(f"\n## Resource usage on the runner ({os.cpu_count()} CPU cores)\n")
+          print("| Step | Wall time (s) | CPU user (s) | CPU system (s) | CPU % | Peak memory (MB) |")
+          print("|---|---|---|---|---|---|")
+          for name, f in [("Install (pip)", "time-install.txt"), ("Functional case", "time-case.txt"),
+                          ("Lab 7 checks", "time-checks.txt"), ("Upstream checks", "time-upstream.txt")]:
+              path = f"lab7-output/{f}"
+              if not os.path.exists(path):
+                  print(f"| {name} | not run | | | | |")
+                  continue
+              t = open(path).read()
+              g = lambda label: re.search(re.escape(label) + r": (.+)", t).group(1).strip()
+              wall = g("Elapsed (wall clock) time (h:mm:ss or m:ss)").split(":")
+              secs = sum(float(x) * 60 ** i for i, x in enumerate(reversed(wall)))
+              user, system = float(g("User time (seconds)")), float(g("System time (seconds)"))
+              cpu, mb = g("Percent of CPU this job got"), int(g("Maximum resident set size (kbytes)")) / 1024
+              print(f"| {name} | {secs:.1f} | {user:.1f} | {system:.1f} | {cpu} | {mb:.0f} |")
+          rows = [l.split() for l in open("lab7-output/vmstat.log") if l.strip() and l.split()[0].isdigit()]
+          head = next(l.split() for l in open("lab7-output/vmstat.log") if " id " in f" {l} ")
+          busy = [100 - int(r[head.index("id")]) for r in rows]
+          if busy:
+              print(f"\nWhole runner (vmstat, {len(busy)} one-second samples from install to tests): "
+                    f"average CPU busy **{sum(busy) / len(busy):.0f} %**, peak **{max(busy)} %**.")
+          print("\nCPU % above 100 means more than one core was used. GitHub bills public-repo standard runners at 0 minutes.")
+          EOF
+
+      - name: Keep the output (detections.json, annotated image, timing and CPU logs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab7-output
+          path: lab7-output/
+          retention-days: 30

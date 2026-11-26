@@ -1,0 +1,54 @@
+{
+  "kept_candidates": [
+    "A car",
+    "E person, degenerate 1.5x1.5 px box",
+    "C person",
+    "F dog"
+  ],
+  "detections": [
+    {
+      "name": "car",
+      "class": 1,
+      "confidence": 0.9,
+      "box": {
+        "x1": 220.0,
+        "y1": 190.0,
+        "x2": 420.0,
+        "y2": 290.0
+      }
+    },
+    {
+      "name": "person",
+      "class": 0,
+      "confidence": 0.7,
+      "box": {
+        "x1": 449.25,
+        "y1": 89.25,
+        "x2": 450.75,
+        "y2": 90.75
+      }
+    },
+    {
+      "name": "person",
+      "class": 0,
+      "confidence": 0.6,
+      "box": {
+        "x1": 75.0,
+        "y1": 140.0,
+        "x2": 125.0,
+        "y2": 260.0
+      }
+    },
+    {
+      "name": "dog",
+      "class": 2,
+      "confidence": 0.3,
+      "box": {
+        "x1": 510.0,
+        "y1": 130.0,
+        "x2": 570.0,
+        "y2": 170.0
+      }
+    }
+  ]
+}
