@@ -27,19 +27,36 @@ def case():
 
 
 # ----------------------------------------------------------------------------------------------------------------
-# VERSION-SPECIFIC (baseline contract): every candidate that passes the confidence threshold and survives IoU
-# suppression is returned, whatever its size - including the degenerate 1.5 x 1.5 px box E.
+# VERSION-SPECIFIC (changed contract, min_wh rule): candidates narrower or shorter than min_wh = 2 px are discarded,
+# so the degenerate 1.5 x 1.5 px box E is no longer returned. The baseline expectations ("E is kept", "output equals
+# lab7/expected_baseline.json") no longer describe this version and were replaced by the checks below.
 # ----------------------------------------------------------------------------------------------------------------
-def test_baseline_keeps_degenerate_box(case):
-    """Baseline: the 1.5 x 1.5 px person (E) is returned as a detection."""
-    assert "E person, degenerate 1.5x1.5 px box" in case["kept"]
-    assert len(case["detections"]) == 4
+def test_changed_drops_degenerate_box(case):
+    """Changed: the 1.5 x 1.5 px person (E) is removed; 3 detections remain."""
+    assert "E person, degenerate 1.5x1.5 px box" not in case["kept"]
+    assert len(case["detections"]) == 3
 
 
-def test_matches_recorded_baseline_output(case):
-    """Baseline: output equals the recorded expectation lab7/expected_baseline.json exactly."""
-    assert case["kept"] == EXPECTED_BASELINE["kept_candidates"]
-    assert case["detections"] == EXPECTED_BASELINE["detections"]
+def test_changed_differs_from_baseline_only_by_degenerate_box(case):
+    """Changed: compared with the recorded baseline output, exactly one detection (E) is gone and nothing is added."""
+    base_kept = EXPECTED_BASELINE["kept_candidates"]
+    assert [c for c in base_kept if c not in case["kept"]] == ["E person, degenerate 1.5x1.5 px box"]
+    assert [c for c in case["kept"] if c not in base_kept] == []
+    assert case["detections"] == [d for d in EXPECTED_BASELINE["detections"] if d["box"]["x2"] - d["box"]["x1"] >= 2]
+
+
+def test_changed_min_wh_zero_restores_baseline():
+    """Changed: min_wh=0 switches the new rule off and reproduces the recorded baseline output exactly."""
+    from ultralytics.engine.results import Results
+    from ultralytics.utils.nms import non_max_suppression
+
+    out, keep = non_max_suppression(
+        nms_case.raw_predictions(), nms_case.CONF_THRES, nms_case.IOU_THRES, return_idxs=True, min_wh=0
+    )
+    img = nms_case.np.zeros((nms_case.IMG_H, nms_case.IMG_W, 3), dtype=nms_case.np.uint8)
+    detections = Results(img, path="lab7-fixture.jpg", names=nms_case.NAMES, boxes=out[0]).summary(decimals=2)
+    assert [nms_case.CANDIDATES[i][0] for i in keep[0].tolist()] == EXPECTED_BASELINE["kept_candidates"]
+    assert detections == EXPECTED_BASELINE["detections"]
 
 
 # ----------------------------------------------------------------------------------------------------------------
