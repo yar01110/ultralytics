@@ -1,0 +1,92 @@
+# Lab #8 - evaluate YOLO detection QUALITY on held-out, independently labelled data (COCO val2017 subset).
+# Extends the Lab #7 pipeline: installs ultralytics from this checkout (editable, CPU-only torch), asserts the executed
+# code is the pushed commit, then:
+#   1. downloads the OFFICIAL COCO 2017 annotations and verifies their SHA-256;
+#   2. rebuilds the fixed 200-image val2017 subset (seed 2026) and checks it equals lab8/val2017_subset_ids.txt;
+#   3. evaluates pretrained YOLO11n at imgsz 640 (baseline), imgsz 320 (comparison) and 640 with min_wh=0 (Lab #7 rule
+#      off) on the same images, and publishes mAP50, mAP50-95, precision, recall, speed and size-bucket recall.
+# Images and annotations are downloaded at run time and never committed (Flickr / CC BY 4.0 terms).
+name: Lab8 - Evaluate detection quality
+
+on:
+  push:
+    branches:
+      - semester-investigation
+      - 'lab8-*'
+
+permissions:
+  contents: read
+
+env:
+  COCO_ANN_URL: http://images.cocodataset.org/annotations/annotations_trainval2017.zip
+  COCO_ANN_SHA256: 113a836d90195ee1f884e704da6304dfaaecff1f023f49b6ca93c4aaae470268
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the exact pushed commit
+        uses: actions/checkout@v4
+
+      - name: Record revision and runner
+        run: |
+          echo "GITHUB_SHA=$GITHUB_SHA"
+          git log -1 --format='HEAD %H%n%s'
+          grep PRETTY_NAME /etc/os-release; echo "CPU cores: $(nproc)"; lscpu | grep -E '^Model name'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install ultralytics from the checkout (editable, CPU-only torch)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . --extra-index-url https://download.pytorch.org/whl/cpu
+          python -m pip show ultralytics | grep -E '^(Version|Editable project location):'
+
+      - name: Download official COCO 2017 annotations and verify checksum
+        run: |
+          mkdir -p "$RUNNER_TEMP/coco"
+          curl -sSfL -o "$RUNNER_TEMP/coco/ann.zip" "$COCO_ANN_URL"
+          echo "$COCO_ANN_SHA256  $RUNNER_TEMP/coco/ann.zip" | sha256sum -c -
+          unzip -q -o "$RUNNER_TEMP/coco/ann.zip" annotations/instances_val2017.json -d "$RUNNER_TEMP/coco"
+
+      - name: Build the 200-image held-out subset and check it is the committed selection
+        run: |
+          python lab8/prepare_coco_subset.py --ann "$RUNNER_TEMP/coco/annotations/instances_val2017.json" \
+            --out "$RUNNER_TEMP/coco/subset" --n 200 --seed 2026 --ids-out "$RUNNER_TEMP/coco/ids.txt"
+          diff -u lab8/val2017_subset_ids.txt "$RUNNER_TEMP/coco/ids.txt" && echo "Subset matches lab8/val2017_subset_ids.txt"
+
+      - name: Evaluate YOLO11n (640 baseline, 320 comparison, 640 with min_wh=0)
+        run: >-
+          python lab8/evaluate.py --data "$RUNNER_TEMP/coco/subset/coco_val2017_subset.yaml"
+          --out lab8-output --source-root "$GITHUB_WORKSPACE"
+
+      - name: Check evaluation scope (same images and instances in every configuration)
+        run: |
+          python - <<'EOF'
+          import json
+          r = json.load(open("lab8-output/results.json"))
+          d, cfgs = r["dataset"], r["configs"]
+          for c in cfgs:
+              assert c["images"] == d["images"] == 200, c["name"]
+              assert c["instances"] == d["instances"], c["name"]
+          assert r["provenance"]["commit_matches_github_sha"] is True
+          print("scope OK:", d["images"], "images,", d["instances"], "instances in", [c["name"] for c in cfgs])
+          EOF
+
+      - name: Publish results to the job summary
+        if: always()
+        run: cat lab8-output/results.md >> "$GITHUB_STEP_SUMMARY" || echo "no results" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep results (JSON, Markdown, PR curves, confusion matrices)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab8-output
+          path: |
+            lab8-output/results.json
+            lab8-output/results.md
+            lab8-output/runs/
+          retention-days: 30
